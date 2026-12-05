@@ -1,0 +1,662 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!--
+  Rainbow Cube Remote - standalone build.
+
+  This is the same page as the Claude artifact, wrapped in a real HTML document so it
+  can be self-hosted. WEB BLUETOOTH REQUIRES A SECURE CONTEXT: it works from https://
+  or from http://localhost, and NOT from a file:// URL. Opening this file by
+  double-clicking it will show "Web Bluetooth isn't available here".
+
+  To use it on a phone, serve it over HTTPS. GitHub Pages is the least-effort option:
+  push this folder to a repo, enable Pages, open the URL in Chrome on Android.
+
+  INSTALLABLE. manifest.webmanifest + sw.js make this a PWA: Chrome's "Add to Home
+  screen" gives it a real icon and opens it full-screen with no address bar, and the
+  service worker caches the shell so it works with the network off entirely. Both need
+  a secure context, same as Web Bluetooth - see README.md in this folder.
+-->
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="description" content="Bluetooth controller for the 384-pixel Rainbow Cube.">
+<meta name="mobile-web-app-capable" content="yes">
+<!-- Status-bar tint. These override the manifest's single theme_color, which is why
+     there are two: the page follows prefers-color-scheme and the bar should too. -->
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121419" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<style>
+  :root { color-scheme: light; padding-top: env(safe-area-inset-top, 0px);
+          padding-bottom: env(safe-area-inset-bottom, 0px); }
+  body { margin: 0; font: 14px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  img { max-width: 100%; }
+  [hidden] { display: none !important; }
+</style><title>Rainbow Cube Remote</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+  /* Layout: one column. Telemetry rail on top, controls beneath it, operation log at the foot. */
+  :root {
+    --bg: #f3f5f8;
+    --surface: #ffffff;
+    --surface-2: #e9ecf1;
+    --fg: #15181e;
+    --fg-dim: #5b6271;
+    --rule: #d7dbe2;
+    --accent: #2f6ad0;
+    --accent-ink: #ffffff;
+    --ok: #15754a;
+    --warn: #a86400;
+    --bad: #bb3a2e;
+    --font-display: "Archivo", "Segoe UI", system-ui, sans-serif;
+    --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+    --r: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121419;
+      --surface: #1a1d23;
+      --surface-2: #232730;
+      --fg: #e7eaef;
+      --fg-dim: #99a1ae;
+      --rule: #313743;
+      --accent: #6da5ef;
+      --accent-ink: #0d1016;
+      --ok: #4cc48a;
+      --warn: #d79a3c;
+      --bad: #e2766a;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #121419;
+    --surface: #1a1d23;
+    --surface-2: #232730;
+    --fg: #e7eaef;
+    --fg-dim: #99a1ae;
+    --rule: #313743;
+    --accent: #6da5ef;
+    --accent-ink: #0d1016;
+    --ok: #4cc48a;
+    --warn: #d79a3c;
+    --bad: #e2766a;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.45;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 20px 36px;
+  }
+  .wrap { max-width: 540px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+  /* ---- header ---- */
+  header { display: flex; flex-direction: column; gap: 10px; }
+  h1 {
+    font-family: var(--font-display); font-weight: 700; font-size: 1.5rem;
+    margin: 0; letter-spacing: -0.015em; text-wrap: balance;
+  }
+  .sub { color: var(--fg-dim); font-size: 0.86rem; margin: 0; }
+  .linkrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--font-mono); font-size: 0.72rem; font-weight: 600;
+    letter-spacing: 0.04em; text-transform: uppercase;
+    padding: 4px 9px; border-radius: 99px; border: 1px solid var(--rule);
+    background: var(--surface-2); color: var(--fg-dim);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+  .pill.on  { color: var(--ok);  border-color: color-mix(in srgb, var(--ok) 45%, var(--rule)); }
+  .pill.off { color: var(--fg-dim); }
+  .pill.err { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--rule)); }
+
+  /* ---- cards ---- */
+  .card {
+    background: var(--surface); border: 1px solid var(--rule);
+    border-radius: var(--r); padding: 14px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .card > h2 {
+    font-family: var(--font-display); font-size: 0.74rem; font-weight: 600;
+    letter-spacing: 0.1em; text-transform: uppercase; color: var(--fg-dim);
+    margin: 0;
+  }
+
+  /* ---- telemetry ---- */
+  .tele { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 8px; }
+  .tele .cell { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .tele .k {
+    font-size: 0.64rem; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--fg-dim); font-weight: 600;
+  }
+  .tele .v {
+    font-family: var(--font-mono); font-size: 0.98rem; font-weight: 600;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  }
+  .tele .v.stale { color: var(--fg-dim); }
+  .flags { display: flex; gap: 6px; flex-wrap: wrap; min-height: 22px; }
+  .flag {
+    font-family: var(--font-mono); font-size: 0.66rem; font-weight: 600;
+    padding: 2px 7px; border-radius: 5px;
+    background: color-mix(in srgb, var(--warn) 16%, transparent);
+    color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  }
+
+  /* ---- buttons ---- */
+  button {
+    font-family: var(--font-body); font-size: 0.9rem; font-weight: 500;
+    color: var(--fg); background: var(--surface-2);
+    border: 1px solid var(--rule); border-radius: 8px;
+    padding: 10px 14px; cursor: pointer; min-height: 44px;
+    transition: border-color .12s, background .12s;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .primary {
+    background: var(--accent); color: var(--accent-ink);
+    border-color: var(--accent); font-weight: 600;
+  }
+  .btnrow { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btnrow > button { flex: 1 1 auto; min-width: 0; }
+
+  /* ---- palette: swatches use the firmware's own 16-bit hue constants ---- */
+  .palettes { display: flex; flex-direction: column; gap: 8px; }
+  .pal {
+    display: grid; grid-template-columns: 56px 1fr auto; align-items: center;
+    gap: 12px; text-align: left; padding: 9px 12px;
+  }
+  .pal .swatch {
+    height: 30px; border-radius: 6px; border: 1px solid var(--rule);
+  }
+  .pal .label { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .pal .name { font-weight: 600; font-size: 0.92rem; }
+  .pal .range {
+    font-family: var(--font-mono); font-size: 0.68rem; color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .pal .tick { font-size: 1rem; color: var(--accent); opacity: 0; font-weight: 700; }
+  .pal[aria-pressed="true"] { border-color: var(--accent); background: var(--surface); }
+  .pal[aria-pressed="true"] .tick { opacity: 1; }
+
+  /* ---- slider ---- */
+  .slabel { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .slabel .num {
+    font-family: var(--font-mono); font-size: 1.15rem; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--accent); height: 34px; }
+  .scale {
+    display: flex; justify-content: space-between;
+    font-family: var(--font-mono); font-size: 0.66rem; color: var(--fg-dim);
+  }
+
+  /* ---- segmented ---- */
+  .seg { display: flex; gap: 0; }
+  .seg button { flex: 1; border-radius: 0; }
+  .seg button:first-child { border-radius: 8px 0 0 8px; }
+  .seg button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
+  .seg button[aria-pressed="true"] {
+    background: var(--accent); color: var(--accent-ink);
+    border-color: var(--accent); font-weight: 600; position: relative; z-index: 1;
+  }
+
+  /* ---- log ---- */
+  .log {
+    font-family: var(--font-mono); font-size: 0.72rem; line-height: 1.6;
+    background: var(--surface-2); border: 1px solid var(--rule); border-radius: 8px;
+    padding: 9px 11px; max-height: 190px; overflow-y: auto; overflow-x: auto;
+    white-space: pre; margin: 0;
+  }
+  .log .t { color: var(--fg-dim); }
+  .log .e { color: var(--bad); }
+  .log .g { color: var(--ok); }
+
+  .note {
+    font-size: 0.8rem; color: var(--fg-dim); margin: 0;
+  }
+  .note code {
+    font-family: var(--font-mono); font-size: 0.92em;
+    background: var(--surface-2); padding: 1px 4px; border-radius: 4px;
+  }
+  .banner {
+    border-radius: var(--r); padding: 12px 14px; font-size: 0.86rem;
+    border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--rule));
+    background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  }
+  .banner strong { color: var(--bad); }
+  @media (max-width: 420px) {
+    .tele { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>Rainbow Cube Remote</h1>
+    <p class="sub">384 WS2812s across six panels, driven by a Seeed XIAO ESP32C6 over BLE.</p>
+    <div class="linkrow">
+      <span class="pill off" id="state"><span class="dot"></span><span id="stateText">Offline</span></span>
+      <button class="primary" id="connectBtn" style="flex:0 0 auto">Connect</button>
+      <button id="disconnectBtn" hidden style="flex:0 0 auto">Disconnect</button>
+    </div>
+  </header>
+
+  <div class="banner" id="unsupported" hidden>
+    <strong>Web Bluetooth isn't available here.</strong>
+    <span id="unsupportedWhy"></span>
+  </div>
+
+  <section class="card">
+    <h2>Live status</h2>
+    <div class="tele">
+      <div class="cell"><span class="k">Palette</span><span class="v stale" id="tMode">—</span></div>
+      <div class="cell"><span class="k">Bright</span><span class="v stale" id="tBright">—</span></div>
+      <div class="cell"><span class="k">Uptime</span><span class="v stale" id="tUp">—</span></div>
+      <div class="cell"><span class="k">FPS</span><span class="v stale" id="tFps">—</span></div>
+    </div>
+    <div class="flags" id="tFlags"></div>
+    <p class="note" id="tFw">Status arrives once a second while connected.</p>
+  </section>
+
+  <section class="card">
+    <h2>Palette</h2>
+    <div class="palettes" id="palettes"></div>
+    <p class="note">Hue ranges are the firmware's own 16-bit constants. Auto-cycle alternates
+      only rainbow and greens/blues &mdash; aqua/teal is a manual choice.</p>
+  </section>
+
+  <section class="card">
+    <h2>Brightness</h2>
+    <div class="slabel">
+      <label for="bright">Level</label>
+      <span class="num" id="brightNum">25</span>
+    </div>
+    <input type="range" id="bright" min="4" max="120" value="25" step="1" disabled>
+    <div class="scale"><span>4</span><span>120</span></div>
+    <p class="note">Clamped by the firmware to 4&ndash;120. The floor isn't 0: a cube that
+      answers a write by going black looks broken.</p>
+  </section>
+
+  <section class="card">
+    <h2>Transition</h2>
+    <div class="seg" id="wipeSeg">
+      <button data-wipe="1" aria-pressed="false" disabled>Smooth wipe</button>
+      <button data-wipe="0" aria-pressed="false" disabled>Instant</button>
+    </div>
+    <div class="seg" id="autoSeg">
+      <button data-auto="1" aria-pressed="false" disabled>Auto-cycle on</button>
+      <button data-auto="0" aria-pressed="false" disabled>Off</button>
+    </div>
+    <p class="note">Transition style affects automatic palette changes only.</p>
+  </section>
+
+  <section class="card">
+    <h2>Commands</h2>
+    <div class="btnrow">
+      <button data-cmd="1" disabled>Force change</button>
+      <button data-cmd="2" disabled>Identify</button>
+      <button data-cmd="3" disabled>Self-test</button>
+    </div>
+    <p class="note">Identify flashes the cube white. Self-test lights the eight corner
+      groups for four seconds &mdash; each corner one colour.</p>
+  </section>
+
+  <section class="card">
+    <h2>Log</h2>
+    <pre class="log" id="log"><span class="t">ready. not connected.</span></pre>
+  </section>
+
+  <p class="note">Needs Chrome or Edge on Android, Windows, macOS or Linux. Web Bluetooth
+    isn't implemented in Safari or Firefox.</p>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var SVC = "4e8f1a00-7c3b-4d5e-9f21-a1b2c3d4e5f6";
+  var CH = {
+    mode:   "4e8f1a01-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    bright: "4e8f1a02-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    wipe:   "4e8f1a03-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    auto:   "4e8f1a04-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    status: "4e8f1a05-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    cmd:    "4e8f1a06-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    fw:     "4e8f1a07-7c3b-4d5e-9f21-a1b2c3d4e5f6"
+  };
+
+  // The firmware's palette hue ranges, 16-bit. foldHue() sweeps back and forth across
+  // each band rather than wrapping, so a linear gradient is a fair picture of it.
+  var PALETTES = [
+    { id: 0, name: "Rainbow",      lo: 0,     hi: 65535 },
+    { id: 1, name: "Greens/blues", lo: 16400, hi: 46000 },
+    { id: 2, name: "Aqua/teal",    lo: 26400, hi: 37300 }
+  ];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var device = null, server = null, chars = {}, connected = false;
+  var suppressSlider = false;
+
+  // ---- operation queue -------------------------------------------------------------
+  // Android's BluetoothGatt permits exactly one outstanding operation. A second write
+  // issued mid-flight returns false or silently does nothing, which a dragged slider
+  // would do constantly. Everything goes through here, in order.
+  var chain = Promise.resolve();
+  function enqueue(fn) {
+    var run = chain.then(fn, fn);
+    chain = run.then(function () {}, function () {});
+    return run;
+  }
+
+  // ---- log -------------------------------------------------------------------------
+  var logEl = $("log");
+  function log(msg, cls) {
+    var d = new Date();
+    var ts = String(d.getHours()).padStart(2, "0") + ":" +
+             String(d.getMinutes()).padStart(2, "0") + ":" +
+             String(d.getSeconds()).padStart(2, "0");
+    var line = document.createElement("span");
+    line.className = cls || "";
+    line.textContent = ts + "  " + msg + "\n";
+    logEl.appendChild(line);
+    while (logEl.childNodes.length > 120) logEl.removeChild(logEl.firstChild);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  // ---- palette swatches ------------------------------------------------------------
+  function hue16ToCss(h) { return "hsl(" + ((h / 65536) * 360).toFixed(1) + " 92% 52%)"; }
+  function gradient(lo, hi) {
+    var stops = [], N = 10;
+    for (var i = 0; i < N; i++) {
+      var h = lo + (hi - lo) * (i / (N - 1));
+      stops.push(hue16ToCss(h) + " " + ((i / (N - 1)) * 100).toFixed(0) + "%");
+    }
+    return "linear-gradient(90deg," + stops.join(",") + ")";
+  }
+
+  var palBtns = [];
+  PALETTES.forEach(function (p) {
+    var b = document.createElement("button");
+    b.className = "pal";
+    b.type = "button";
+    b.setAttribute("aria-pressed", "false");
+    b.disabled = true;
+    b.innerHTML =
+      '<span class="swatch" style="background:' + gradient(p.lo, p.hi) + '"></span>' +
+      '<span class="label"><span class="name"></span>' +
+      '<span class="range">hue ' + p.lo + "–" + p.hi + "</span></span>" +
+      '<span class="tick">✓</span>';
+    b.querySelector(".name").textContent = p.name;
+    b.addEventListener("click", function () { writeU8("mode", p.id, "palette " + p.name); });
+    palBtns.push(b);
+    $("palettes").appendChild(b);
+  });
+
+  // ---- UI state --------------------------------------------------------------------
+  function setControlsEnabled(on) {
+    $("bright").disabled = !on;
+    palBtns.forEach(function (b) { b.disabled = !on; });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("#wipeSeg button, #autoSeg button, [data-cmd]"),
+      function (b) { b.disabled = !on; }
+    );
+  }
+
+  function setState(kind, text) {
+    var el = $("state");
+    el.className = "pill " + kind;
+    $("stateText").textContent = text;
+  }
+
+  function markStale(stale) {
+    ["tMode", "tBright", "tUp", "tFps"].forEach(function (id) {
+      $(id).classList.toggle("stale", stale);
+    });
+  }
+
+  function applyStatus(mode, bright, wipe, auto, flags, up, fps) {
+    var p = PALETTES[mode];
+    $("tMode").textContent = p ? p.name : "mode " + mode;
+    $("tBright").textContent = bright;
+    var h = Math.floor(up / 3600), m = Math.floor((up % 3600) / 60), s = up % 60;
+    $("tUp").textContent = (h ? h + "h" : "") + (h || m ? m + "m" : "") + s + "s";
+    $("tFps").textContent = fps;
+    markStale(false);
+
+    var f = $("tFlags");
+    f.innerHTML = "";
+    if (flags & 0x01) f.appendChild(mkFlag("transitioning"));
+    if (flags & 0x02) f.appendChild(mkFlag("external antenna"));
+
+    palBtns.forEach(function (b, i) {
+      b.setAttribute("aria-pressed", String(PALETTES[i].id === mode));
+    });
+    document.querySelectorAll("#wipeSeg button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(Number(b.dataset.wipe) === (wipe ? 1 : 0)));
+    });
+    document.querySelectorAll("#autoSeg button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(Number(b.dataset.auto) === (auto ? 1 : 0)));
+    });
+
+    if (!suppressSlider) {
+      $("bright").value = bright;
+      $("brightNum").textContent = bright;
+    }
+  }
+
+  function mkFlag(t) {
+    var s = document.createElement("span");
+    s.className = "flag";
+    s.textContent = t;
+    return s;
+  }
+
+  function onStatus(ev) {
+    var v = ev.target.value;
+    if (!v || v.byteLength < 8) return;
+    applyStatus(
+      v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3),
+      v.getUint8(4), v.getUint16(5, true), v.getUint8(7)
+    );
+  }
+
+  // ---- writes ----------------------------------------------------------------------
+  function writeU8(key, value, label) {
+    if (!connected || !chars[key]) return Promise.resolve();
+    return enqueue(function () {
+      var c = chars[key];
+      var buf = Uint8Array.of(value);
+      var p = c.writeValueWithResponse ? c.writeValueWithResponse(buf) : c.writeValue(buf);
+      return p.then(function () {
+        if (label) log(label + " → " + value, "g");
+      }, function (e) {
+        log("write failed: " + (label || key) + " — " + e.message, "e");
+      });
+    });
+  }
+
+  // Slider: update the number immediately, but rate-limit the radio. suppressSlider
+  // stops an in-flight status notification from yanking the thumb out from under a drag.
+  var pending = null, timer = null, RATE = 130;
+  function queueBright(v) {
+    pending = v;
+    if (timer) return;
+    timer = setTimeout(function () {
+      timer = null;
+      if (pending !== null) { writeU8("bright", pending); pending = null; }
+    }, RATE);
+  }
+
+  $("bright").addEventListener("input", function () {
+    var v = Number(this.value);
+    $("brightNum").textContent = v;
+    suppressSlider = true;
+    queueBright(v);
+  });
+  $("bright").addEventListener("change", function () {
+    var v = Number(this.value);
+    if (timer) { clearTimeout(timer); timer = null; }
+    pending = null;
+    writeU8("bright", v, "brightness");
+    setTimeout(function () { suppressSlider = false; }, 600);
+  });
+
+  document.querySelectorAll("#wipeSeg button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      writeU8("wipe", Number(b.dataset.wipe),
+              "transition " + (b.dataset.wipe === "1" ? "wipe" : "instant"));
+    });
+  });
+  document.querySelectorAll("#autoSeg button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      writeU8("auto", Number(b.dataset.auto),
+              "auto-cycle " + (b.dataset.auto === "1" ? "on" : "off"));
+    });
+  });
+  document.querySelectorAll("[data-cmd]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var names = { "1": "force change", "2": "identify", "3": "self-test" };
+      writeU8("cmd", Number(b.dataset.cmd), "cmd " + names[b.dataset.cmd]);
+    });
+  });
+
+  // ---- connect ---------------------------------------------------------------------
+  function readU8(key) {
+    return enqueue(function () { return chars[key].readValue(); })
+      .then(function (v) { return v.getUint8(0); });
+  }
+
+  function connect() {
+    if (!navigator.bluetooth) return;
+    setState("off", "Choosing…");
+    log("requesting device, filtering on the cube's service UUID…");
+
+    navigator.bluetooth.requestDevice({
+      filters: [{ services: [SVC] }],
+      optionalServices: [SVC]
+    }).then(function (d) {
+      device = d;
+      log("selected: " + (d.name || "(unnamed)"));
+      d.addEventListener("gattserverdisconnected", onDisconnected);
+      setState("off", "Connecting…");
+      return d.gatt.connect();
+    }).then(function (s) {
+      server = s;
+      return s.getPrimaryService(SVC);
+    }).then(function (svc) {
+      var keys = Object.keys(CH);
+      return Promise.all(keys.map(function (k) {
+        return svc.getCharacteristic(CH[k]).then(function (c) { chars[k] = c; });
+      }));
+    }).then(function () {
+      return chars.status.startNotifications();
+    }).then(function (c) {
+      c.addEventListener("characteristicvaluechanged", onStatus);
+      connected = true;
+      setState("on", "Connected");
+      setControlsEnabled(true);
+      $("connectBtn").hidden = true;
+      $("disconnectBtn").hidden = false;
+      log("connected, subscribed to status", "g");
+      return enqueue(function () { return chars.fw.readValue(); });
+    }).then(function (v) {
+      var fw = new TextDecoder().decode(v);
+      $("tFw").textContent = fw;
+      log("firmware: " + fw);
+      return enqueue(function () { return chars.status.readValue(); });
+    }).then(function (v) {
+      if (v && v.byteLength >= 8) {
+        applyStatus(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3),
+                    v.getUint8(4), v.getUint16(5, true), v.getUint8(7));
+      }
+    }).catch(function (e) {
+      if (e && e.name === "NotFoundError") {
+        setState("off", "Offline");
+        log("no device chosen");
+      } else {
+        setState("err", "Failed");
+        log("connect failed: " + (e && e.message ? e.message : e), "e");
+      }
+    });
+  }
+
+  function onDisconnected() {
+    connected = false;
+    chars = {};
+    setState("off", "Disconnected");
+    setControlsEnabled(false);
+    markStale(true);
+    $("connectBtn").hidden = false;
+    $("connectBtn").textContent = "Reconnect";
+    $("disconnectBtn").hidden = true;
+    log("link dropped", "e");
+  }
+
+  $("connectBtn").addEventListener("click", connect);
+  $("disconnectBtn").addEventListener("click", function () {
+    if (device && device.gatt && device.gatt.connected) device.gatt.disconnect();
+  });
+
+  // ---- availability ----------------------------------------------------------------
+  if (!navigator.bluetooth) {
+    var why = "This browser has no Web Bluetooth. Chrome or Edge on Android, Windows, " +
+              "macOS or Linux will work; Safari and Firefox will not.";
+    if (window.self !== window.top) {
+      why = "The page may be sandboxed here, or this browser has no Web Bluetooth. " +
+            "Try opening it in Chrome directly; if it still says this, the sandbox is " +
+            "blocking Bluetooth and the page needs its own HTTPS host.";
+    }
+    $("unsupportedWhy").textContent = " " + why;
+    $("unsupported").hidden = false;
+    $("connectBtn").disabled = true;
+    setState("err", "Unavailable");
+    log("navigator.bluetooth is undefined", "e");
+  } else if (navigator.bluetooth.getAvailability) {
+    navigator.bluetooth.getAvailability().then(function (ok) {
+      if (!ok) log("no Bluetooth adapter reported as available", "e");
+    }).catch(function () {});
+  }
+})();
+</script>
+
+<script>
+/* Service worker registration - offline shell, and what makes Chrome offer to install
+   this as an app rather than bookmark it.
+
+   Gated on isSecureContext for the same reason Web Bluetooth is: service workers are
+   refused outside one. That covers https:// and localhost, and ALSO an origin added to
+   chrome://flags/#unsafely-treat-insecure-origin-as-secure, so the laptop-server setup
+   gets the app treatment too. Over plain http:// with no flag this quietly does
+   nothing - the controller still works, it just is not installable, and the Bluetooth
+   check above will already have said so more loudly. */
+(function () {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function (err) {
+      console.warn('service worker registration failed:', err);
+    });
+  });
+})();
+</script>
+
+</body>
+</html>
