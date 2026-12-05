@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Rainbow Cube Remote",
-  "short_name": "Cube",
+  "name": "PV Cube — Rainbow Cube Remote",
+  "short_name": "PV Cube",
   "description": "Bluetooth controller for the 384-pixel Rainbow Cube.",
   "start_url": "./",
   "scope": "./",

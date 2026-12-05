@@ -18,7 +18,9 @@
  * so a bump is how superseded files actually leave the device.
  */
 
-const CACHE = 'cube-remote-v1';
+// v2, 5 Dec 2026: manifest.webmanifest changed (app renamed to "PV Cube") and it is
+// precached, so the old copy had to be evicted rather than served from cache.
+const CACHE = 'cube-remote-v2';
 
 // Same-origin files worth having before they are first asked for.
 const SHELL = [

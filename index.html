@@ -245,6 +245,13 @@
     background: color-mix(in srgb, var(--bad) 10%, var(--surface));
   }
   .banner strong { color: var(--bad); }
+  /* Product name, matching the installed app's launcher label. Sits above the
+     descriptive title rather than replacing it. */
+  .brand {
+    margin: 0 0 2px; font-family: var(--font-display); font-weight: 700;
+    font-size: 0.74rem; letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--accent);
+  }
   @media (max-width: 420px) {
     .tele { grid-template-columns: repeat(2, 1fr); }
   }
@@ -258,6 +265,7 @@
 <div class="wrap">
 
   <header>
+    <p class="brand">PV&nbsp;Cube</p>
     <h1>Rainbow Cube Remote</h1>
     <p class="sub">384 WS2812s across six panels, driven by a Seeed XIAO ESP32C6 over BLE.</p>
     <div class="linkrow">
@@ -287,17 +295,18 @@
   <section class="card">
     <h2>Palette</h2>
     <div class="palettes" id="palettes"></div>
-    <p class="note">Hue ranges are the firmware's own 16-bit constants. Auto-cycle alternates
-      only rainbow and greens/blues &mdash; aqua/teal is a manual choice.</p>
+    <p class="note">Hue ranges are the firmware's own 16-bit constants. Whether auto-cycle
+      includes aqua/teal depends on the 2-cycle / 3-cycle setting below; either way you can
+      always select it by hand, and the cycle will move on from it at the next change.</p>
   </section>
 
   <section class="card">
     <h2>Brightness</h2>
     <div class="slabel">
       <label for="bright">Level</label>
-      <span class="num" id="brightNum">25</span>
+      <span class="num" id="brightNum">10</span>
     </div>
-    <input type="range" id="bright" min="4" max="120" value="25" step="1" disabled>
+    <input type="range" id="bright" min="4" max="120" value="10" step="1" disabled>
     <div class="scale"><span>4</span><span>120</span></div>
     <p class="note">Clamped by the firmware to 4&ndash;120. The floor isn't 0: a cube that
       answers a write by going black looks broken.</p>
@@ -313,25 +322,28 @@
       <button data-auto="1" aria-pressed="false" disabled>Auto-cycle on</button>
       <button data-auto="0" aria-pressed="false" disabled>Off</button>
     </div>
-    <p class="note">Transition style affects automatic palette changes only.</p>
+    <div class="seg" id="cycleSeg">
+      <button data-cyclen="2" aria-pressed="false" disabled>2-cycle</button>
+      <button data-cyclen="3" aria-pressed="false" disabled>3-cycle</button>
+    </div>
+    <p class="note">Transition style affects automatic palette changes only.
+      <strong>2-cycle</strong> alternates rainbow and greens/blues;
+      <strong>3-cycle</strong> adds aqua/teal to the end before it returns to rainbow.
+      The choice applies whenever auto-cycle is on, and survives a power cycle.</p>
   </section>
 
   <section class="card">
     <h2>Commands</h2>
     <div class="btnrow">
-      <button data-cmd="1" disabled>Force change</button>
       <button data-cmd="2" disabled>Identify</button>
       <button data-cmd="3" disabled>Self-test</button>
     </div>
-    <p class="note"><strong>Force change</strong> swaps the palette now rather than waiting
-      for auto-cycle &mdash; rainbow &harr; greens/blues, using the transition style above,
-      and it restarts the auto-cycle clock so the next automatic change is a full interval
-      away. From aqua/teal it goes to rainbow; aqua/teal is never the destination, because
-      auto-cycle only ever alternates the other two.</p>
-    <p class="note"><strong>Identify</strong> flashes the whole cube white for 150&nbsp;ms
-      &mdash; white so it cannot be mistaken for the green and blue button blips.
-      <strong>Self-test</strong> lights the eight corner groups for four seconds, each
-      corner one colour, which is the geometry check.</p>
+    <p class="note"><strong>Identify</strong> gives each panel its own flat colour for four
+      seconds &mdash; M1 red, M2 green, M3 blue, M4 amber, M5 magenta, M6 cyan &mdash; so it
+      says which panel is which, not merely which cube.
+      <strong>Self-test</strong> lights the eight corner groups for the same four seconds,
+      each corner one colour, which is the geometry check.</p>
+    <p class="note">Both hold the cube still while they run; the wash resumes by itself.</p>
   </section>
 
   <section class="card">
@@ -356,8 +368,14 @@
     auto:   "4e8f1a04-7c3b-4d5e-9f21-a1b2c3d4e5f6",
     status: "4e8f1a05-7c3b-4d5e-9f21-a1b2c3d4e5f6",
     cmd:    "4e8f1a06-7c3b-4d5e-9f21-a1b2c3d4e5f6",
-    fw:     "4e8f1a07-7c3b-4d5e-9f21-a1b2c3d4e5f6"
+    fw:     "4e8f1a07-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    cyclen: "4e8f1a08-7c3b-4d5e-9f21-a1b2c3d4e5f6"
   };
+
+  // Characteristics the app can live without. cycleLen arrived in firmware 0.2; a cube
+  // still running 0.1 simply does not have it, and Promise.all would reject the whole
+  // connection over one missing optional field. The 2/3-cycle buttons stay disabled.
+  var OPTIONAL_CH = { cyclen: true };
 
   // The firmware's palette hue ranges, 16-bit. foldHue() sweeps back and forth across
   // each band rather than wrapping, so a linear gradient is a fair picture of it.
@@ -434,10 +452,14 @@
     $("bright").disabled = !on;
     palBtns.forEach(function (b) { b.disabled = !on; });
     Array.prototype.forEach.call(
-      document.querySelectorAll("#wipeSeg button, #autoSeg button, [data-cmd]"),
+      document.querySelectorAll("#wipeSeg button, #autoSeg button, #cycleSeg button, [data-cmd]"),
       // A button mid-command stays disabled; its own timer re-enables it.
       function (b) { if (!b.hasAttribute("data-busy")) b.disabled = !on; }
     );
+    // Only offered when the cube actually has the characteristic — firmware 0.2 and up.
+    document.querySelectorAll("#cycleSeg button").forEach(function (b) {
+      b.disabled = !on || !chars.cyclen;
+    });
   }
 
   function setState(kind, text) {
@@ -474,6 +496,12 @@
     });
     document.querySelectorAll("#autoSeg button").forEach(function (b) {
       b.setAttribute("aria-pressed", String(Number(b.dataset.auto) === (auto ? 1 : 0)));
+    });
+    // Cycle length rides in flags bit 2 rather than a ninth status byte, so the payload
+    // length never changed. Set = three palettes, clear = two.
+    var cyc = (flags & 0x04) ? 3 : 2;
+    document.querySelectorAll("#cycleSeg button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(Number(b.dataset.cyclen) === cyc));
     });
 
     if (!suppressSlider) {
@@ -551,12 +579,19 @@
               "auto-cycle " + (b.dataset.auto === "1" ? "on" : "off"));
     });
   });
-  // Durations come from the firmware, not from taste: SELFTEST_MS is 4000 and the
-  // identify blip is one 150 ms flash. The margin covers the write reaching the cube.
+  document.querySelectorAll("#cycleSeg button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      writeU8("cyclen", Number(b.dataset.cyclen), "cycle length");
+      b.blur();
+    });
+  });
+  // Durations come from the firmware, not from taste: SELFTEST_MS is 4000 and identify
+  // now holds the panel colours for the same 4000. The margin covers the write reaching
+  // the cube. Command 0x01 (force change) still exists in the firmware but has no button
+  // — with auto-cycle running it only made the next change happen sooner.
   var CMD_META = {
-    "1": { name: "force change", busyMs: 0 },
-    "2": { name: "identify",     busyMs: 500 },
-    "3": { name: "self-test",    busyMs: 4300 }
+    "2": { name: "identify",  busyMs: 4300 },
+    "3": { name: "self-test", busyMs: 4300 }
   };
   document.querySelectorAll("[data-cmd]").forEach(function (b) {
     var label = b.textContent;
@@ -603,7 +638,12 @@
     }).then(function (svc) {
       var keys = Object.keys(CH);
       return Promise.all(keys.map(function (k) {
-        return svc.getCharacteristic(CH[k]).then(function (c) { chars[k] = c; });
+        return svc.getCharacteristic(CH[k]).then(function (c) {
+          chars[k] = c;
+        }, function (err) {
+          if (!OPTIONAL_CH[k]) throw err;
+          log("cube has no " + k + " characteristic — older firmware", "e");
+        });
       }));
     }).then(function () {
       return chars.status.startNotifications();
