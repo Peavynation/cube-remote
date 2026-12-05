@@ -326,10 +326,17 @@
       <button data-cyclen="2" aria-pressed="false" disabled>2-cycle</button>
       <button data-cyclen="3" aria-pressed="false" disabled>3-cycle</button>
     </div>
+    <div class="slabel" style="margin-top:14px">
+      <label for="dwell">Seconds per palette</label>
+      <span class="num" id="dwellNum">15</span>
+    </div>
+    <input type="range" id="dwell" min="2" max="20" value="15" step="1" disabled>
+    <div class="scale"><span>2</span><span>20</span></div>
     <p class="note">Transition style affects automatic palette changes only.
       <strong>2-cycle</strong> alternates rainbow and greens/blues;
       <strong>3-cycle</strong> adds aqua/teal to the end before it returns to rainbow.
-      The choice applies whenever auto-cycle is on, and survives a power cycle.</p>
+      <strong>Seconds per palette</strong> sets how long each one is held, 2 to 20.
+      All three apply whenever auto-cycle is on, and survive a power cycle.</p>
   </section>
 
   <section class="card">
@@ -369,13 +376,15 @@
     status: "4e8f1a05-7c3b-4d5e-9f21-a1b2c3d4e5f6",
     cmd:    "4e8f1a06-7c3b-4d5e-9f21-a1b2c3d4e5f6",
     fw:     "4e8f1a07-7c3b-4d5e-9f21-a1b2c3d4e5f6",
-    cyclen: "4e8f1a08-7c3b-4d5e-9f21-a1b2c3d4e5f6"
+    cyclen: "4e8f1a08-7c3b-4d5e-9f21-a1b2c3d4e5f6",
+    cycsec: "4e8f1a09-7c3b-4d5e-9f21-a1b2c3d4e5f6"
   };
 
-  // Characteristics the app can live without. cycleLen arrived in firmware 0.2; a cube
-  // still running 0.1 simply does not have it, and Promise.all would reject the whole
-  // connection over one missing optional field. The 2/3-cycle buttons stay disabled.
-  var OPTIONAL_CH = { cyclen: true };
+  // Characteristics the app can live without. cycleLen arrived in firmware 0.2 and
+  // cycleSecs in 0.3; an older cube simply does not have them, and Promise.all would
+  // reject the whole connection over one missing optional field. The controls they drive
+  // stay disabled instead.
+  var OPTIONAL_CH = { cyclen: true, cycsec: true };
 
   // The firmware's palette hue ranges, 16-bit. foldHue() sweeps back and forth across
   // each band rather than wrapping, so a linear gradient is a fair picture of it.
@@ -387,7 +396,8 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var device = null, server = null, chars = {}, connected = false;
-  var suppressSlider = false;
+  var suppressSlider = false;   // brightness
+  var suppressDwell  = false;   // seconds-per-palette
 
   // ---- operation queue -------------------------------------------------------------
   // Android's BluetoothGatt permits exactly one outstanding operation. A second write
@@ -460,6 +470,7 @@
     document.querySelectorAll("#cycleSeg button").forEach(function (b) {
       b.disabled = !on || !chars.cyclen;
     });
+    $("dwell").disabled = !on || !chars.cycsec;        // firmware 0.3 and up
   }
 
   function setState(kind, text) {
@@ -474,7 +485,10 @@
     });
   }
 
-  function applyStatus(mode, bright, wipe, auto, flags, up, fps) {
+  // dwell is undefined when talking to a pre-0.3 cube, whose status payload is 8 bytes
+  // and has no byte 8. Every control is left alone in that case rather than being driven
+  // to a made-up value.
+  function applyStatus(mode, bright, wipe, auto, flags, up, fps, dwell) {
     var p = PALETTES[mode];
     $("tMode").textContent = p ? p.name : "mode " + mode;
     $("tBright").textContent = bright;
@@ -508,6 +522,10 @@
       $("bright").value = bright;
       $("brightNum").textContent = bright;
     }
+    if (dwell !== undefined && !suppressDwell) {
+      $("dwell").value = dwell;
+      $("dwellNum").textContent = dwell;
+    }
   }
 
   function mkFlag(t) {
@@ -519,10 +537,13 @@
 
   function onStatus(ev) {
     var v = ev.target.value;
+    // >= 8, never == 8. The payload grew to nine bytes in firmware 0.3 and an equality
+    // test here would reject every notification from an up-to-date cube.
     if (!v || v.byteLength < 8) return;
     applyStatus(
       v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3),
-      v.getUint8(4), v.getUint16(5, true), v.getUint8(7)
+      v.getUint8(4), v.getUint16(5, true), v.getUint8(7),
+      v.byteLength >= 9 ? v.getUint8(8) : undefined
     );
   }
 
@@ -565,6 +586,33 @@
     pending = null;
     writeU8("bright", v, "brightness");
     setTimeout(function () { suppressSlider = false; }, 600);
+  });
+
+  // Seconds per palette. Same shape as brightness and for the same reasons: the radio is
+  // rate-limited while dragging, and incoming status is ignored for 600 ms afterwards so
+  // a notification cannot pull the thumb out from under a finger.
+  var dPending = null, dTimer = null;
+  function queueDwell(v) {
+    dPending = v;
+    if (dTimer) return;
+    dTimer = setTimeout(function () {
+      dTimer = null;
+      if (dPending !== null) { writeU8("cycsec", dPending); dPending = null; }
+    }, RATE);
+  }
+
+  $("dwell").addEventListener("input", function () {
+    var v = Number(this.value);
+    $("dwellNum").textContent = v;
+    suppressDwell = true;
+    queueDwell(v);
+  });
+  $("dwell").addEventListener("change", function () {
+    var v = Number(this.value);
+    if (dTimer) { clearTimeout(dTimer); dTimer = null; }
+    dPending = null;
+    writeU8("cycsec", v, "seconds per palette");
+    setTimeout(function () { suppressDwell = false; }, 600);
   });
 
   document.querySelectorAll("#wipeSeg button").forEach(function (b) {
@@ -664,7 +712,8 @@
     }).then(function (v) {
       if (v && v.byteLength >= 8) {
         applyStatus(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3),
-                    v.getUint8(4), v.getUint16(5, true), v.getUint8(7));
+                    v.getUint8(4), v.getUint16(5, true), v.getUint8(7),
+                    v.byteLength >= 9 ? v.getUint8(8) : undefined);
       }
     }).catch(function (e) {
       if (e && e.name === "NotFoundError") {
