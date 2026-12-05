@@ -162,9 +162,17 @@
     padding: 10px 14px; cursor: pointer; min-height: 44px;
     transition: border-color .12s, background .12s;
   }
-  button:hover:not(:disabled) { border-color: var(--accent); }
+  /* Hover is gated to real pointing devices. A touchscreen keeps :hover applied to the
+     last thing tapped until something else is tapped, so an ungated rule leaves a
+     highlight sitting on a button long after its command has finished. */
+  @media (hover: hover) and (pointer: fine) {
+    button:hover:not(:disabled) { border-color: var(--accent); }
+  }
   button:disabled { opacity: .45; cursor: not-allowed; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* A command that takes real time looks busy while it runs, and stops when it stops.
+     Overrides the :disabled dimming, because busy is not the same as unavailable. */
+  button[data-busy] { opacity: 1; border-color: var(--accent); color: var(--fg-dim); }
   .primary {
     background: var(--accent); color: var(--accent-ink);
     border-color: var(--accent); font-weight: 600;
@@ -315,8 +323,15 @@
       <button data-cmd="2" disabled>Identify</button>
       <button data-cmd="3" disabled>Self-test</button>
     </div>
-    <p class="note">Identify flashes the cube white. Self-test lights the eight corner
-      groups for four seconds &mdash; each corner one colour.</p>
+    <p class="note"><strong>Force change</strong> swaps the palette now rather than waiting
+      for auto-cycle &mdash; rainbow &harr; greens/blues, using the transition style above,
+      and it restarts the auto-cycle clock so the next automatic change is a full interval
+      away. From aqua/teal it goes to rainbow; aqua/teal is never the destination, because
+      auto-cycle only ever alternates the other two.</p>
+    <p class="note"><strong>Identify</strong> flashes the whole cube white for 150&nbsp;ms
+      &mdash; white so it cannot be mistaken for the green and blue button blips.
+      <strong>Self-test</strong> lights the eight corner groups for four seconds, each
+      corner one colour, which is the geometry check.</p>
   </section>
 
   <section class="card">
@@ -412,12 +427,16 @@
   });
 
   // ---- UI state --------------------------------------------------------------------
+  var controlsOn = false;   // so a command's busy timer knows what to restore it to
+
   function setControlsEnabled(on) {
+    controlsOn = on;
     $("bright").disabled = !on;
     palBtns.forEach(function (b) { b.disabled = !on; });
     Array.prototype.forEach.call(
       document.querySelectorAll("#wipeSeg button, #autoSeg button, [data-cmd]"),
-      function (b) { b.disabled = !on; }
+      // A button mid-command stays disabled; its own timer re-enables it.
+      function (b) { if (!b.hasAttribute("data-busy")) b.disabled = !on; }
     );
   }
 
@@ -532,10 +551,29 @@
               "auto-cycle " + (b.dataset.auto === "1" ? "on" : "off"));
     });
   });
+  // Durations come from the firmware, not from taste: SELFTEST_MS is 4000 and the
+  // identify blip is one 150 ms flash. The margin covers the write reaching the cube.
+  var CMD_META = {
+    "1": { name: "force change", busyMs: 0 },
+    "2": { name: "identify",     busyMs: 500 },
+    "3": { name: "self-test",    busyMs: 4300 }
+  };
   document.querySelectorAll("[data-cmd]").forEach(function (b) {
+    var label = b.textContent;
     b.addEventListener("click", function () {
-      var names = { "1": "force change", "2": "identify", "3": "self-test" };
-      writeU8("cmd", Number(b.dataset.cmd), "cmd " + names[b.dataset.cmd]);
+      var meta = CMD_META[b.dataset.cmd];
+      writeU8("cmd", Number(b.dataset.cmd), "cmd " + meta.name);
+      b.blur();            // a tap leaves focus on the button; without this the ring stays
+      if (!meta.busyMs) return;
+      b.setAttribute("data-busy", "");
+      b.disabled = true;
+      b.textContent = "Running…";
+      setTimeout(function () {
+        b.removeAttribute("data-busy");
+        b.textContent = label;
+        b.disabled = !controlsOn;   // may have disconnected while it ran
+        b.blur();
+      }, meta.busyMs);
     });
   });
 
