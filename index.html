@@ -304,12 +304,12 @@
     <h2>Brightness</h2>
     <div class="slabel">
       <label for="bright">Level</label>
-      <span class="num" id="brightNum">10</span>
+      <span class="num" id="brightNum">15</span>
     </div>
-    <input type="range" id="bright" min="4" max="120" value="10" step="1" disabled>
+    <input type="range" id="bright" min="4" max="120" value="15" step="1" disabled>
     <div class="scale"><span>4</span><span>120</span></div>
-    <p class="note">Clamped by the firmware to 4&ndash;120. The floor isn't 0: a cube that
-      answers a write by going black looks broken.</p>
+    <p class="note">Clamped by the firmware to 4&ndash;120. The floor isn't 0: if the cube
+      goes black it could appear broken.</p>
   </section>
 
   <section class="card">
@@ -339,8 +339,8 @@
       <button data-cmd="3" disabled>Self-test</button>
     </div>
     <p class="note"><strong>Identify</strong> gives each panel its own flat colour for four
-      seconds &mdash; M1 red, M2 green, M3 blue, M4 amber, M5 magenta, M6 cyan &mdash; so it
-      says which panel is which, not merely which cube.
+      seconds &mdash; M1 red, M2 green, M3 blue, M4 amber, M5 magenta, M6 cyan &mdash;
+      indicating which panel is which.
       <strong>Self-test</strong> lights the eight corner groups for the same four seconds,
       each corner one colour, which is the geometry check.</p>
     <p class="note">Both hold the cube still while they run; the wash resumes by itself.</p>
